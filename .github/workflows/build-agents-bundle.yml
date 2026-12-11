@@ -1,0 +1,76 @@
+name: Build Unified Agents Orphan Branch
+
+on:
+  workflow_call:
+    inputs:
+      game_repo:
+        description: 'Caller repository (owner/name)'
+        required: true
+        type: string
+      game_ref:
+        description: 'Branch or ref pushed in caller repository'
+        required: false
+        type: string
+        default: 'luajit'
+      output_branch:
+        description: 'Orphan branch name to force-push in caller repository'
+        required: false
+        type: string
+        default: 'agents'
+    secrets:
+      GH_PAT:
+        description: 'PAT with Contents R/W across repos (falls back to github.token if public)'
+        required: false
+
+jobs:
+  bundle-agents:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Install patchutils
+        run: sudo apt-get update && sudo apt-get install -y patchutils
+
+      - name: Download and filter patch files
+        run: |
+          mkdir -p patches
+          
+          URLS=(
+            "https://github.com/tail-ism/tail-ism/commit/build.diff"
+            "https://github.com/tail-ism/fceumm-nes/commit/luajit.diff"
+            "https://github.com/tail-ism/framework/commit/luajit.diff"
+            "https://github.com/${{ inputs.game_repo }}/commit/${{ inputs.game_ref }}.diff"
+          )
+
+          for url in "${URLS[@]}"; do
+            repo_name=$(echo "$url" | cut -d'/' -f5)
+            
+            # Download and exclude unwanted paths using glob patterns
+            curl -fL "$url" | filterdiff \
+              -x 'LICENSE*' \
+              -x '*/LICENSE*' \
+              \
+              -x '.github/*' \
+              -x '*/.github/*' \
+              \
+              > "${repo_name}.patch"
+              
+            echo "Saved filtered ${repo_name}.patch"
+          done
+
+      - name: Push fresh orphan branch to caller repo
+        env:
+          TOKEN: ${{ secrets.GH_PAT || github.token }}
+          OUT_BRANCH: ${{ inputs.output_branch }}
+        run: |
+          git init -b "$OUT_BRANCH"
+          git config user.name "${{ github.actor }}"
+          git config user.email "${{ github.actor_id }}+${{ github.actor }}@https://github.com"
+
+          git add -A
+          git commit -m "Unified agents bundle (${{ inputs.game_repo }}@${{ inputs.game_ref }})"
+
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${{ inputs.game_repo }}.git"
+          git push --force origin "HEAD:refs/heads/${OUT_BRANCH}"
